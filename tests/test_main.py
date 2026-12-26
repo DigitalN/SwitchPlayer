@@ -1,6 +1,7 @@
 import base64
 import json
 import plistlib
+import subprocess
 import sys
 import threading
 import time
@@ -234,6 +235,9 @@ class FakeNative:
     def copy_text(self, text):
         self.calls.append(("copy", text))
         return self.answer
+
+    def open_in_terminal(self, script):
+        self.calls.append(("terminal", Path(script)))
 
 
 def test_play_settings_finder_and_logs_use_the_native_adapter(tmp_path):
@@ -1485,25 +1489,79 @@ def test_wake_observation_uses_the_native_notification_center(monkeypatch):
     assert native._wake_observer is observer
 
 
-def test_setup_is_read_only_until_the_player_installs_tools(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(main.prerequisites, "check", lambda: {
-        "ready": False,
-        "items": [{"id": "tools", "name": "Build tools", "ready": False,
-                   "detail": "Homebrew tools are missing.", "action": "install"}],
+def setup_app(tmp_path, monkeypatch, items):
+    monkeypatch.setattr(main.prerequisites, "check", lambda installing=False: {
+        "installing": installing,
+        "ready": not any(command for _, command in items),
+        "items": [{"id": item_id, "name": item_id.title(), "ready": command is None, "detail": "", "command": command}
+                  for item_id, command in items],
     })
-    monkeypatch.setattr(main.prerequisites, "install_tools", lambda: calls.append("install"))
-    api = main.Api(main.SwitchPlayerApp(data_dir=tmp_path, first_launch=dict))
-
-    result = api.setup()
-    assert result["ready"] is False
-    assert calls == []
-
-    assert api.install_tools() is True
-    assert calls == ["install"]
+    native = FakeNative()
+    return main.SwitchPlayerApp(data_dir=tmp_path / "data", first_launch=dict, native=native), native
 
 
-def test_setup_menu_opens_the_dialog_and_install_failures_are_reported(tmp_path, monkeypatch):
+def test_setup_only_checks_until_the_player_asks(tmp_path, monkeypatch):
+    app, native = setup_app(tmp_path, monkeypatch, [("mac", None), ("homebrew", "get brew"), ("dotnet", "brew dotnet")])
+    api = main.Api(app)
+    script = tmp_path / "data" / "Build Setup.command"
+
+    assert api.setup()["ready"] is False
+    assert native.calls == [] and not script.exists()
+
+    assert api.copy_setup_command("dotnet") is True
+    assert native.calls == [("copy", "brew dotnet")]
+    assert api.copy_setup_command("mac") is False  # ready: no command
+    assert api.copy_setup_command("nonsense") is False
+    native.answer = False
+    assert api.copy_setup_command("dotnet") is False  # the clipboard refused it
+
+    native.calls.clear()
+    assert api.install_in_terminal() is True
+    assert native.calls == [("terminal", script)]
+    text = script.read_text()
+    assert text.index("get brew") < text.index("brew dotnet")
+
+
+def test_install_in_terminal_reports_when_there_is_nothing_to_run_or_terminal_does_not_open(tmp_path, monkeypatch):
+    app, native = setup_app(tmp_path, monkeypatch, [("mac", None)])
+    api = main.Api(app)
+    assert api.install_in_terminal() is False  # no check yet
+    api.setup()
+    assert api.install_in_terminal() is False
+    assert native.calls == []
+
+    app, native = setup_app(tmp_path, monkeypatch, [("homebrew", "get brew")])
+    api = main.Api(app)
+    api.setup()
+    for error in (subprocess.CalledProcessError(1, ["open"]), OSError("no space left")):
+        def refuse(script):
+            raise error
+
+        native.open_in_terminal = refuse
+        assert api.install_in_terminal() is False
+
+
+def test_install_in_terminal_opens_no_second_window_while_one_installs(tmp_path, monkeypatch):
+    app, native = setup_app(tmp_path, monkeypatch, [("homebrew", "get brew")])
+    api = main.Api(app)
+    assert api.setup()["installing"] is False
+    running = []
+    monkeypatch.setattr(main.prerequisites, "installing", lambda path: running.append(path) or True)
+
+    assert api.setup()["installing"] is True
+    assert api.install_in_terminal() is True
+    assert native.calls == []
+    assert set(running) == {tmp_path / "data" / "Build Setup.command"}
+
+
+def test_the_script_opens_in_terminal(monkeypatch):
+    calls = []
+    monkeypatch.setattr(main.subprocess, "run", lambda argv, **options: calls.append((argv, options)))
+    main.Native().open_in_terminal(Path("/data/Build Setup.command"))
+    assert calls == [(["/usr/bin/open", "-a", "Terminal", "/data/Build Setup.command"], {"check": True})]
+
+
+def test_setup_menu_opens_the_dialog(tmp_path):
     class Window:
         def __init__(self):
             self.scripts = []
@@ -1516,12 +1574,6 @@ def test_setup_menu_opens_the_dialog_and_install_failures_are_reported(tmp_path,
     app.attach_window(window)
     app.show_setup()
     assert window.scripts == ["showSetup()"]
-
-    def fail():
-        raise nxnative.NxnativeError("Homebrew failed")
-
-    monkeypatch.setattr(main.prerequisites, "install_tools", fail)
-    assert main.Api(app).install_tools() is False
 
 
 def pane_app(tmp_path, builder=None):

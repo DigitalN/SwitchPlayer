@@ -20,18 +20,18 @@ Switch Player doesn't include any games or keys.
 ## Requirements
 
 - An Apple silicon Mac with macOS 26.6 or later.
-- For Builds: Xcode, opened once, with its Metal Toolchain, the .NET SDK, and [Homebrew](https://brew.sh). Build Setup checks for these and installs the Homebrew tools when you ask.
+- For Builds: Xcode with its Metal Toolchain, the .NET SDK, and [Homebrew](https://brew.sh). Get Xcode from the App Store; Build Setup checks for the rest and installs what's missing when you ask.
 - Several gigabytes of disk space per game for its build folder.
 
 ## Getting started
 
 1. Open the disk image and drag **Switch Player** to **Applications**.
 2. Open Switch Player. Coming from NX Play? Your Library folder and keys file are picked up automatically. Otherwise choose **Switch Player → Choose Library Folder…**, with one folder (or one `.nup` file) per game, and **Choose Keys File…** if your games need keys. Switch 2 games, as a `.nup` or a folder of their files, need no keys.
-3. **Build Setup** opens when Switch Player starts while something a Build needs is missing, and lists it all (**Build Setup…** in the Switch Player menu shows it any time). Follow its Xcode and Metal Toolchain steps, and run the one Terminal command it shows for the .NET SDK (it asks for your password, which an app can't), then click **Install Build Tools**. Once everything has a tick, click **Done**.
+3. **Build Setup** opens when Switch Player starts while something a Build needs is missing, and lists it all (**Build Setup…** in the Switch Player menu shows it any time). Install Xcode first if it's missing, then click **Install in Terminal**: it opens Terminal and installs everything else in order, asking for your Mac's password. Prefer to do it yourself? Each step shows its command with a **Copy** button. Back in Switch Player, once everything has a tick, click **Done**.
 4. Click **Build** beside a game. The first Build also downloads nxnative and installs the Python packages it needs, so it takes a little longer.
 5. When the game says **Ready**, click its artwork to play.
 
-![Build Setup, with Xcode ready and the Metal Toolchain, .NET SDK and Build tools still to do](docs/images/setup.png)
+![Build Setup, with Xcode ready and the commands for the Metal Toolchain, Homebrew, the .NET SDK and the Build tools still to run](docs/images/setup.png)
 
 Closing the window doesn't stop a Build. Quitting Switch Player asks first.
 

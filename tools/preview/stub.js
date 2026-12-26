@@ -8,8 +8,11 @@
 //            preparing (Ocarina downloading nxnative, held still) installing (Ocarina installing the Python
 //            packages, held still) ocarina (Ocarina at its shaders, held still)
 //   setup:   (default: everything a Build needs is ready, so Build Setup opens only from the menu:
-//            run showSetup() to see it) setup-missing (something is missing, so it opens at launch)
-//            install-fails (the Build tools are missing, and Install Build Tools can't install them)
+//            run showSetup() to see it) setup-missing (something is missing, so it opens at launch;
+//            Install in Terminal installs it all in 5 s, for the next check to find)
+//            setup-installing (Terminal is still installing it, held)
+//            setup-no-xcode (nor is Xcode, which no command installs) setup-no-terminal (Terminal
+//            can't open) copy-fails (as for Copy Log)
 //   update:  the App update toast, held still: update-checking update-downloading update-verifying
 //            update-ready update-held (held for a Build) update-installing update-uptodate
 //            update-updated (the launch after an update) update-off (outside Applications)
@@ -42,8 +45,10 @@
     queue: [],  // ids waiting, in order
     setup_ready: true,  // Build Setup finds everything ready, as on the maintainer's Mac
     update: null,  // the App update toast (updater.Updater.toast), or null
-    install_fails: false,  // Install Build Tools can't install
-    copy_fails: false,  // Copy Log can't copy
+    has_xcode: true,
+    installing: false,  // Terminal is running Build Setup's commands
+    terminal_fails: false,  // Install in Terminal can't open Terminal
+    copy_fails: false,  // Copy Log and Build Setup's Copy can't copy
     calls: [],
     logs: {},  // game id → { key, lines }: each game's last Build log
     ui: { log_open: true, log_width: 380, log_game: null, settings_advanced: false },
@@ -290,7 +295,9 @@
       reason: "Couldn't reach GitHub (curl: (6) Could not resolve host: api.github.com)." }),
     'update-run': () => runUpdate(true),
     'update-none': () => runUpdate(false),
-    'install-fails': () => { state.install_fails = true; state.setup_ready = false; },
+    'setup-installing': () => { state.installing = true; state.setup_ready = false; },
+    'setup-no-xcode': () => { state.has_xcode = false; state.setup_ready = false; },
+    'setup-no-terminal': () => { state.terminal_fails = true; state.setup_ready = false; },
     ready: () => {
       state.games.forEach(g => Object.assign(g, { state: 'ready', app: true, log: true }));
       at(0).out_of_date = true;
@@ -427,31 +434,42 @@
     },
     set_build_options: (id, text) => { game(id).options = text; },
     setup: () => {
-      const ok = state.setup_ready;
-      return {
-        ready: ok,
-        items: [
-          { id: 'mac', name: 'Apple silicon and macOS', ready: true, detail: '26.6', action: null },
-          { id: 'xcode', name: 'Xcode', ready: true, detail: 'Xcode is selected and its first launch is complete.', action: null },
-          { id: 'metal', name: 'Metal Toolchain', ready: ok,
-            detail: ok ? 'Apple metal version 4.0' : 'In Terminal, run: xcodebuild -downloadComponent MetalToolchain', action: null },
-          { id: 'dotnet', name: '.NET SDK', ready: ok,
-            detail: ok ? '.NET SDK 10.0.403 is installed.' : 'In Terminal, run: brew install --cask dotnet-sdk (it asks for your password)',
-            action: null },
-          { id: 'tools', name: 'Build tools', ready: ok,
-            detail: ok ? 'xcodegen, zstd and glslang are installed.' : 'Homebrew tools are missing.',
-            action: ok ? null : 'install' },
-        ],
-      };
+      const ok = state.setup_ready, xcode = ok || state.has_xcode, brew = '/opt/homebrew/bin/brew';
+      const item = (id, name, ready, there, missing, command = null) =>
+        ({ id, name, ready, detail: ready ? there : missing, command: ready ? null : command });
+      const items = [
+        item('mac', 'Apple silicon and macOS', true, '26.6'),
+        item('xcode', 'Xcode', xcode, 'Xcode is selected and its first launch is complete.',
+          'Install Xcode from the App Store, then click Check Again.'),
+        item('metal', 'Metal Toolchain', ok, 'Apple metal version 4.0',
+          xcode ? "Xcode's Metal compiler is missing." : 'It needs Xcode first.',
+          xcode ? 'xcodebuild -downloadComponent MetalToolchain' : null),
+        item('homebrew', 'Homebrew', ok, 'Homebrew is installed.', 'The .NET SDK and the Build tools install with it.',
+          '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'),
+        item('dotnet', '.NET SDK', ok, '.NET SDK 10.0.403 is installed.', 'The .NET SDK is missing.',
+          `${brew} install --cask dotnet-sdk`),
+        item('tools', 'Build tools', ok, 'xcodegen, zstd and glslang are installed.',
+          state.installing ? 'Checked once Terminal finishes.' : 'xcodegen, zstd or glslang is missing.',
+          `${brew} bundle --file '/Applications/Switch Player.app/Contents/Resources/Brewfile' --no-upgrade`),
+      ];
+      return { ready: ok, installing: state.installing, items };
+    },
+    copy_setup_command: id => {
+      console.log(`Preview: would copy the ${id} command${state.copy_fails ? ', and fail' : ''}`);
+      return !state.copy_fails;
+    },
+    install_in_terminal: () => {
+      console.log(`Preview: would run the missing items' commands in Terminal${state.terminal_fails ? ', and fail' : ''}`);
+      if (!state.terminal_fails) {
+        state.installing = true;
+        setTimeout(() => { state.installing = false; state.setup_ready = state.has_xcode; }, 5000);
+      }
+      return !state.terminal_fails;
     },
     install_update: () => installUpdate(),
     dismiss_update: id => { state.dismissed = id; },
     open_releases_page: () => console.log('Preview: would open https://github.com/DigitalN/SwitchPlayer/releases'),
     import_nxplay_save: id => { console.log(`Preview: would ask, then import ${game(id).name}'s NX Play save`); return true; },
-    install_tools: () => {
-      console.log(`Preview: would install the Brewfile tools${state.install_fails ? ', and fail' : ''}`);
-      return !state.install_fails;
-    },
     log_error: message => console.error('Page error:', message),
   };
 

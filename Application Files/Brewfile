@@ -1,7 +1,6 @@
-# Switch Player skips the cask (HOMEBREW_BUNDLE_CASK_SKIP): a .pkg installs through sudo, which needs a
-# terminal. Build Setup shows the player the command to run instead (prerequisites.py).
+# The Homebrew formulae a Build needs (prerequisites.py). The .NET SDK isn't here: its cask and the
+# `dotnet` formula both do, so Build Setup looks for either and installs the cask by itself.
 brew "uv"
 brew "xcodegen"
 brew "zstd"
 brew "glslang"
-cask "dotnet-sdk"

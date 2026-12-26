@@ -242,12 +242,24 @@ dialog {
 dialog::backdrop { background: var(--backdrop); }
 dialog h3 { margin: 0 0 6px; font-size: 14px; }
 dialog p { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
-.setup-list { margin: 14px 0; padding: 0; list-style: none; }
+/* Build Setup: wide enough for most commands on a line; its buttons stay in view while the list scrolls. */
+#setup { width: 560px; max-height: calc(100vh - 32px); overflow: hidden; }
+#setup[open] { display: flex; flex-direction: column; }
+.setup-list { flex: 0 1 auto; min-height: 0; margin: 4px -20px 0; padding: 0 20px; overflow-y: auto; list-style: none; }
 .setup-list li { padding: 10px 0; border-top: 1px solid var(--line); }
 .setup-list li:first-child { border-top: 0; }
 .setup-list b { display: block; font-size: 13px; }
 .setup-list span { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; user-select: text; -webkit-user-select: text; }
 .setup-list .pending { color: var(--warn); }
+.setup-command { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; }
+.setup-command code {
+  flex: 1; min-width: 0; padding: 4px 8px; border-radius: 6px; background: var(--field); overflow-wrap: anywhere;
+  font: 11px/16px ui-monospace, "SF Mono", Menlo, monospace; user-select: text; -webkit-user-select: text;
+}
+.setup-command .btn { flex: none; min-width: 68px; }
+#setup-note { margin: 12px 0 0; }
+#setup-note.error { color: var(--danger); }
+#setup-install:disabled { opacity: .5; }
 dialog input {
   width: 100%; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 6px;
   background: var(--bg); color: var(--text); font: 12px ui-monospace, "SF Mono", Menlo, monospace;
@@ -394,10 +406,10 @@ dialog.settings:focus { outline: none; }
 
 <dialog id="setup">
   <h3>Get ready to Build</h3>
-  <p>Switch Player checks the tools a Build needs. Xcode and its Metal Toolchain stay manual; Build tools install only when you ask.</p>
+  <p id="setup-intro"></p>
   <ul class="setup-list" id="setup-list"></ul>
-  <p id="setup-error" hidden></p>
-  <div class="actions"><button class="btn" id="setup-close">Not Now</button><button class="btn" id="setup-recheck">Check Again</button><button class="btn primary" id="setup-install" hidden>Install Build Tools</button></div>
+  <p id="setup-note" hidden></p>
+  <div class="actions"><button class="btn" id="setup-close">Not Now</button><button class="btn" id="setup-recheck">Check Again</button><button class="btn primary" id="setup-install" hidden>Install in Terminal</button></div>
 </dialog>
 
 <div class="toast" id="toast" popover="manual" role="status" aria-live="polite">
@@ -1131,47 +1143,78 @@ $('settings-save').addEventListener('click', async () => {
 
 // ── Build Setup ─────────────────────────────────────────
 // Checked at every launch, but shown then only when something a Build needs is missing;
-// Build Setup… in the menu shows it whatever it finds.
-let setupSeen = false, setupBusy = false;
-// options.keepError: a failed install's message stays up. options.ifMissing: the launch's check.
+// Build Setup… in the menu shows it whatever it finds. Each missing item shows the command that
+// installs it, with Copy; Install in Terminal runs them all, in order. While it's open it checks
+// again each time the window comes to the front, so what Terminal installed gets its tick.
+let setupSeen = false, setupBusy = false, setupNext = null, setupShown = '';
+// options.ifMissing: the launch's check. options.refresh: check again, only while it's open.
 async function showSetup(options = {}) {
-  if (setupBusy) return;
+  if ($('setup').open) options = { refresh: true };  // so it can't reopen if it's closed meanwhile
+  else if (options.refresh) return;
+  if (setupBusy) {  // the running check may be out of date: check once more after it (a request to open wins)
+    if (!setupNext || !options.refresh) setupNext = options;
+    return;
+  }
   setupBusy = true;
-  if (!options.keepError) $('setup-error').hidden = true;
-  $('setup-recheck').disabled = true;
+  $('setup-recheck').disabled = $('setup-install').disabled = true;
+  let installing = false;
   try {
     const result = await api().setup();
+    installing = Boolean(result.installing);
     if (options.ifMissing && result.ready) return;
-    $('setup-list').innerHTML = (result.items || []).map(item => `
-      <li><b>${item.ready ? '✓' : '○'} ${esc(item.name)}</b><span class="${item.ready ? '' : 'pending'}">${esc(item.detail)}</span></li>`).join('');
-    $('setup-install').hidden = !(result.items || []).some(item => item.action === 'install');
-    $('setup-close').textContent = result.ready ? 'Done' : 'Not Now';
+    if (options.refresh && !$('setup').open) return;
+    renderSetup(result);
+    if (installing) setupNote(SETUP_INSTALLING);
+    else $('setup-note').hidden = true;
     if (!$('setup').open) { $('setup').showModal(); raiseToast(); }
   } catch (e) {
     reportError(`setup: ${e.message || e}`);
   } finally {
     setupBusy = false;
     $('setup-recheck').disabled = false;
+    $('setup-install').disabled = installing;  // Terminal is already on it
+    const next = setupNext;
+    setupNext = null;
+    if (next) showSetup(next);
   }
 }
+function renderSetup(result) {
+  const shown = JSON.stringify(result);
+  if (shown === setupShown) return;  // nothing new: leave a selection, and Copied, alone
+  setupShown = shown;
+  const items = result.items || [];
+  const installs = items.some(item => item.command);
+  $('setup-intro').textContent = result.ready ? 'This Mac has everything a Build needs.'
+    : installs ? "Install in Terminal runs these commands for you, in order. It asks for your Mac's password."
+    : "A Build needs what's missing here.";
+  $('setup-list').innerHTML = items.map(item => `
+    <li><b>${item.ready ? '✓' : '○'} ${esc(item.name)}</b><span class="${item.ready ? '' : 'pending'}">${esc(item.detail)}</span>${item.command ? `
+      <div class="setup-command"><code>${esc(item.command)}</code><button class="btn" data-copy="${esc(item.id)}" aria-label="Copy the ${esc(item.name)} command">Copy</button></div>` : ''}</li>`).join('');
+  $('setup-install').hidden = !installs;
+  $('setup-close').textContent = result.ready ? 'Done' : 'Not Now';
+}
+const SETUP_INSTALLING = 'Terminal is installing these. Come back here when it says Done.';
+function setupNote(text, error = false) {
+  $('setup-note').textContent = text;
+  $('setup-note').classList.toggle('error', error);
+  $('setup-note').hidden = false;
+}
 $('setup-close').addEventListener('click', () => $('setup').close());
-$('setup-recheck').addEventListener('click', showSetup);
+$('setup-recheck').addEventListener('click', () => showSetup({ refresh: true }));
+window.addEventListener('focus', () => showSetup({ refresh: true }));
+$('setup-list').addEventListener('click', async e => {
+  const button = e.target.closest('[data-copy]');
+  if (!button) return;
+  const ok = await call('copy_setup_command', button.dataset.copy);
+  button.textContent = ok ? 'Copied' : "Couldn't Copy";
+  setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+});
 $('setup-install').addEventListener('click', async () => {
-  if (setupBusy) return;
-  setupBusy = true;
-  $('setup-recheck').disabled = true;
-  $('setup-install').disabled = true;
-  $('setup-install').textContent = 'Installing…';
-  const ok = await call('install_tools');
-  setupBusy = false;
-  $('setup-recheck').disabled = false;
-  $('setup-install').disabled = false;
-  $('setup-install').textContent = 'Install Build Tools';
-  if (!ok) {
-    $('setup-error').textContent = 'Homebrew could not install the tools. See the app log, then try again.';
-    $('setup-error').hidden = false;
-  }
-  showSetup({ keepError: !ok });
+  $('setup-install').disabled = true;  // a double click would open two windows
+  const ok = await call('install_in_terminal');
+  $('setup-install').disabled = setupBusy;
+  if (ok) setupNote(SETUP_INSTALLING);
+  else setupNote("Switch Player couldn't open Terminal. Copy each command and run it there, from the top.", true);
 });
 
 // ── boot ────────────────────────────────────────────────
