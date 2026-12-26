@@ -20,6 +20,8 @@ The path is printed on success. Builds go to `~/Library/Caches/SwitchPlayer-buil
 
 The app icon's source is `Application Files/SwitchPlayer.svg`. After changing it, run `scripts/make_icon.py` with the framework Python: WebKit renders it (a window opens for a few seconds), then it writes `Application Files/SwitchPlayer.icns`, which the app bundle uses, and `docs/images/icon.png` for the README.
 
+The page preview (`page-preview` in `.claude/launch.json`) needs the pinned packages from `Application Files/requirements.txt` too, in the `python3` that runs it.
+
 The README's screenshots come from the page preview's `readme` scenario (`?s=readme,light`), which holds a Build still part-way.
 
 `SWITCHPLAYER_DATA_DIR` isolates app data, logs and save migration. Never run a real Build, Play a game or open the native app as part of routine development. Use the page preview and simulated services instead.
@@ -52,6 +54,12 @@ Merging a pull request is **not** a release. Installed copies change only when a
 
 - [ ] Everything going out is merged into `main`; local `main` matches GitHub.
 - [ ] Raise `VERSION` in `Application Files/main.py`. It must be newer than the latest release.
+- [ ] The framework Python has the pinned packages, which a release may have added to or raised (`scripts/build.sh` stops when one is missing or at another version):
+
+```bash
+/Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -m pip install -r "Application Files/requirements.txt"
+```
+
 - [ ] The full test suite passes.
 - [ ] `security find-identity -v -p codesigning` lists a valid Apple Development identity from team `XT4LT7MS6Y`. Updates signed by another team are refused.
 - [ ] DESIGN.md, the README and other user-facing instructions match what is shipping.

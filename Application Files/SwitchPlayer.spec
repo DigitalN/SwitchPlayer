@@ -24,6 +24,8 @@ a = Analysis(
         'WebKit',
         'PyObjCTools.AppHelper',
         'Quartz',
+        'backports.zstd',
+        'backports.zstd._zstd',  # its compiled module
     ],
     hookspath=[],
     runtime_hooks=[],

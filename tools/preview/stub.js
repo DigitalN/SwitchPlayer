@@ -6,7 +6,8 @@
 // Query options, combined with commas: ?s=building,dark
 //   library: (default: as it is now, nothing built yet) building ready failed noart many empty nofolder readme
 //            preparing (Ocarina downloading nxnative, held still) installing (Ocarina installing the Python
-//            packages, held still) ocarina (Ocarina at its shaders, held still)
+//            packages, held still) getting-art (Ocarina waiting for its Art, held still) ocarina (Ocarina
+//            at its shaders, held still)
 //   setup:   (default: everything a Build needs is ready, so Build Setup opens only from the menu:
 //            run showSetup() to see it) setup-missing (something is missing, so it opens at launch;
 //            Install in Terminal installs it all in 5 s, for the next check to find)
@@ -113,6 +114,7 @@
     'Installing Python packages': ['   Using CPython 3.13.9', '   Creating virtual environment at: env', '   Resolved 9 packages in 1.18s',
       '   Prepared 9 packages in 6.02s', '   Installed 9 packages in 41ms', '    + backports-zstd==1.0.0', '    + capstone==5.0.6',
       '    + fonttools==4.60.1', '    + lz4==4.4.4', '    + nsz==4.6.1'],
+    'Getting art': ["No art: couldn't download the eShop title list (HTTP 404). If the game has no icon of its own, its Game app won't have one until its next Build."],
   };
   function command(g) {
     say(g, '', `$ /Users/you/Library/Application Support/Switch Player/nxnative-python/env/bin/python3 scripts/build_ipa_from_nsp.py /Users/you/Switch Games/${g.id} --platform mac-app --progress json`,
@@ -174,7 +176,8 @@
     g.state = 'building'; g.progress = null; newLog(g);
     setTimeout(() => {
       if (g.state !== 'building') return;
-      prepare(g, downloaded ? ['Updating nxnative'] : ['Downloading nxnative', 'Installing Python packages']);
+      prepare(g, [...(downloaded ? ['Updating nxnative'] : ['Downloading nxnative', 'Installing Python packages']),
+                  ...(g.art ? [] : ['Getting art'])]);  // only a game without any waits for it (?s=noart)
       downloaded = true;
     }, 400);
   }
@@ -277,6 +280,13 @@
       Object.assign(g, { state: 'building' }); newLog(g);
       say(g, '── Downloading nxnative', ...PREP['Downloading nxnative'], '── Installing Python packages', ...PREP['Installing Python packages'].slice(0, 3));
       g.progress = { preparing: 'Installing Python packages', elapsed: 12 };
+    },
+    'getting-art': () => {
+      state.still = true;
+      const g = named('Ocarina');
+      Object.assign(g, { state: 'building', art: null }); newLog(g);
+      say(g, '── Updating nxnative', ...PREP['Updating nxnative'], '── Getting art');
+      g.progress = { preparing: 'Getting art', elapsed: 8 };
     },
     'setup-missing': () => { state.setup_ready = false; },
     'setup-ready': () => { state.setup_ready = true; },  // the default, kept for older links
