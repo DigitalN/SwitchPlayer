@@ -14,10 +14,12 @@ import launch
 import main
 import nxnative
 
+TITLEDB_UPDATE = main.titledb.TitleDB.update  # the real one, which no_background_downloads replaces
+
 
 @pytest.fixture(autouse=True)
 def no_background_downloads(monkeypatch):
-    monkeypatch.setattr(main.titledb.TitleDB, "update", lambda self, tids: set())
+    monkeypatch.setattr(main.titledb.TitleDB, "update", lambda self, tids, at_once=False: set())
     monkeypatch.setattr(main.SwitchPlayerApp, "_refresh_freshness", lambda self: None)
 
 
@@ -576,7 +578,7 @@ def test_a_game_started_from_finder_shows_but_never_as_didnt_start(tmp_path):
 def test_the_watch_thread_follows_a_play_without_the_page(tmp_path, monkeypatch):
     """The page stops polling while the window is closed or behind a fullscreen game."""
     monkeypatch.undo()
-    monkeypatch.setattr(main.titledb.TitleDB, "update", lambda self, tids: set())
+    monkeypatch.setattr(main.titledb.TitleDB, "update", lambda self, tids, at_once=False: set())
     monkeypatch.setattr(main.SwitchPlayerApp, "_refresh_freshness", lambda self: None)
     monkeypatch.setattr(main, "PLAY_WATCH", 0.01)
     native, clock = FakeNative(), Clock()
@@ -1690,7 +1692,8 @@ def test_a_new_versions_first_launch_shows_the_bundles_icon_and_refreshes_the_ca
     app._refresh_icon_if_updated(app_path)
     marker = tmp_path / "data" / launch.LAUNCHED_VERSION
     deadline = time.monotonic() + 5
-    while not marker.exists() and time.monotonic() < deadline:  # the refresh runs on a thread of its own
+    # The refresh runs on a thread of its own: the file is there a moment before its text is.
+    while not (marker.exists() and marker.read_text() == main.VERSION) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert native.calls == [("icon", icon)]
     assert refreshed == [(app_path, tmp_path / "data", main.VERSION)]
@@ -1875,6 +1878,245 @@ def test_every_build_gives_the_game_icon_else_the_eshop_art_as_its_fallback_icon
         assert argv.count("--fallback-icon") + sum(a.startswith("--fallback-icon=") for a in argv) == options.count("--fallback-icon")
         assert str(kept) not in argv and str(art) not in argv
         assert argv[-1].endswith(".png")
+
+
+class ArtLookup:
+    """Stands in for TitleDB.update during a Build's preparation: it brings Art, fails, or goes on
+    until the test lets it end. `clock` is the app's: each look at it is ten seconds later."""
+
+    def __init__(self, app, brings=None, holds=False):
+        self.calls, self.release, self.ended, self.now = [], threading.Event(), False, 0
+        self._app, self._brings, self._holds = app, brings, holds
+        app._titledb.update = self.update
+        app._clock = self.clock
+
+    def clock(self):
+        self.now += 10
+        return self.now
+
+    def update(self, tids, at_once=False):
+        if not at_once:
+            return set()  # the Library's scan
+        self.calls.append(tids)
+        if self._holds:
+            self.release.wait(10)
+        if self._brings:
+            eshop_art(self._brings)
+        self.ended = True
+        return set()
+
+
+NO_ART = "No art: {}. If the game has no icon of its own, its Game app won't have one until its next Build."
+
+
+def prepare_saying(app, monkeypatch, options="", during_update=lambda: None):
+    """prepare_ocarina, with what preparation said and the steps the tile showed. Returns
+    (command, lines, steps)."""
+    monkeypatch.setattr(nxnative.Copy, "update", lambda self, **kwargs: during_update())
+    monkeypatch.setattr(nxnative.Copy, "build_commit", lambda self: "fedcba987654")
+    monkeypatch.setattr(nxnative.Environment, "ready", lambda self: True)
+    monkeypatch.setattr(nxnative.Environment, "ensure", lambda self, **kwargs: None)
+    app._settings.set_build_options("Ocarina of Time", options)
+    app._library()
+    job = builds.Job(game_id="Ocarina of Time", path=app._games["Ocarina of Time"].path, name="Ocarina of Time")
+    lines, steps = [], []
+
+    def say(text):
+        lines.append(text)
+        if text.startswith("── "):
+            steps.append(job.progress["preparing"])
+    job.say = say
+    return app._prepare(job), lines, steps
+
+
+def test_a_build_waits_for_its_art(tmp_path, monkeypatch):
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    lookup = ArtLookup(app, brings=tmp_path, holds=True)
+    app._clock = lambda: 0
+    wait = app._wait_for_art
+
+    def waiting(job, game, done, step):
+        def stepped(text):  # the lookup ends once the tile says Getting art
+            step(text)
+            lookup.release.set()
+        return wait(job, game, done, stepped)
+    app._wait_for_art = waiting
+
+    (argv, _, _), lines, steps = prepare_saying(app, monkeypatch)
+
+    assert lookup.calls == [[OCARINA]]
+    assert steps == ["Downloading nxnative", "Getting art"]
+    assert "── Getting art" in lines
+    assert fallback_in(argv) == str(tmp_path / "data" / "titledb" / "art" / f"{OCARINA}.jpg")
+    assert not any(line.startswith("No art") for line in lines)
+
+
+def test_art_from_the_librarys_own_lookup_ends_the_wait(tmp_path, monkeypatch):
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    lookup = ArtLookup(app, holds=True)
+    app._clock = lambda: 0  # the minute never passes
+    wait = app._wait_for_art
+
+    def waiting(job, game, done, step):
+        return wait(job, game, done, lambda text: (step(text), eshop_art(tmp_path)))
+    app._wait_for_art = waiting
+
+    (argv, _, _), lines, steps = prepare_saying(app, monkeypatch)
+    assert not lookup.ended
+    lookup.release.set()
+    assert steps[-1] == "Getting art"
+    assert fallback_in(argv) == str(tmp_path / "data" / "titledb" / "art" / f"{OCARINA}.jpg")
+    assert not any(line.startswith("No art") for line in lines)
+
+
+def test_the_art_lookup_runs_alongside_the_engine_update(tmp_path, monkeypatch):
+    """One that ends before preparation is through costs the Build nothing, and shows no step."""
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    lookup = ArtLookup(app, brings=tmp_path)
+    art = tmp_path / "data" / "titledb" / "art" / f"{OCARINA}.jpg"
+
+    def engine_update():
+        deadline = time.monotonic() + 5
+        while not lookup.ended and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert art.exists()  # while nxnative is still updating
+
+    (argv, _, _), _, steps = prepare_saying(app, monkeypatch, during_update=engine_update)
+    assert lookup.calls == [[OCARINA]]
+    assert steps == ["Downloading nxnative"]
+    assert fallback_in(argv) == str(art)
+
+
+def test_a_build_goes_on_without_art_and_says_why(tmp_path, monkeypatch):
+    """The list fails for the Library's scan, and again for the Build, which tries at once."""
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    downloads = []
+
+    def download(url, output, max_time):
+        downloads.append(url)
+        raise main.titledb.DownloadFailed("HTTP 404")
+
+    app._titledb._download = download
+    app._titledb.update = lambda tids, at_once=False: TITLEDB_UPDATE(app._titledb, tids, at_once)
+    app._titledb.update([OCARINA])
+    app._titledb.update([OCARINA])
+    assert downloads == [main.titledb.LIST_URL]
+
+    (argv, _, _), lines, _ = prepare_saying(app, monkeypatch)
+    assert downloads == [main.titledb.LIST_URL] * 2
+    assert fallback_in(argv) is None
+    assert [line for line in lines if line.startswith("No art")] == [
+        "No art: couldn't download the eShop title list (HTTP 404). If the game has no icon of its own, "
+        "its Game app won't have one until its next Build."]
+
+
+def test_a_build_waits_a_minute_for_art_at_most(tmp_path, monkeypatch):
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    lookup = ArtLookup(app, holds=True)
+
+    (argv, _, _), lines, steps = prepare_saying(app, monkeypatch)
+    lookup.release.set()
+    assert steps[-1] == "Getting art"
+    assert lookup.now == 10 + main.ART_WAIT  # the first look at the clock, then until the minute is up
+    assert fallback_in(argv) is None
+    assert lines[-1] == NO_ART.format("it was still downloading after 60 seconds")
+
+
+def test_an_art_lookup_that_breaks_never_fails_a_build(tmp_path, monkeypatch):
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+
+    def update(tids, at_once=False):
+        if at_once:
+            raise RuntimeError("unexpected")
+    app._titledb.update = update
+
+    (argv, _, _), lines, _ = prepare_saying(app, monkeypatch)
+    assert fallback_in(argv) is None
+    assert lines[-1] == NO_ART.format("it couldn't be looked up")
+
+
+def test_a_build_with_an_icon_to_give_or_nothing_to_find_does_not_wait_for_art(tmp_path, monkeypatch):
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    lookup = ArtLookup(app, holds=True)
+
+    # Its Build options name an icon. The lookup still starts, for the tile.
+    for options in ("--icon ~/mine.png", "--fallback-icon /x/spare.png"):
+        _, lines, steps = prepare_saying(app, monkeypatch, options)
+        assert steps == ["Downloading nxnative"] and not any(line.startswith("No art") for line in lines)
+    assert lookup.calls == [[OCARINA]] * 2
+
+    # The title list is known to lack it: nothing to ask, and the Build log says so.
+    index = tmp_path / "data" / "titledb" / "index.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(json.dumps({"fetched": time.time(), "titles": {}, "missing": [OCARINA], "list": main.titledb.LIST_URL}))
+    _, lines, steps = prepare_saying(app, monkeypatch)
+    assert steps == ["Downloading nxnative"] and len(lookup.calls) == 2
+    assert lines[-1] == ("No art: the eShop title list doesn't have this game. If the game has no icon of its own, "
+                         "its Game app won't have one. Switch Player looks in the list again after a week.")
+    index.unlink()
+
+    # It has a Game icon: that's what the Build gives.
+    kept = tmp_path / "data" / "Icons" / "Games" / f"{OCARINA}.jpg"
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"\xff\xd8\xffgame icon")
+    (argv, _, _), lines, steps = prepare_saying(app, monkeypatch)
+    assert steps == ["Downloading nxnative"] and fallback_in(argv) == str(kept)
+    assert len(lookup.calls) == 3
+    kept.unlink()
+
+    # It has its Art already.
+    eshop_art(tmp_path)
+    _, _, steps = prepare_saying(app, monkeypatch)
+    assert steps == ["Downloading nxnative"] and len(lookup.calls) == 3
+    lookup.release.set()
+
+
+@pytest.mark.parametrize("end", ["stop", "quit"])
+def test_stop_and_quit_end_the_wait_for_art_at_once(tmp_path, monkeypatch, end):
+    folder, _ = ocarina(tmp_path)
+    app = ocarina_app(tmp_path, folder)
+    lookup = ArtLookup(app, holds=True)
+    app._clock = lambda: 0  # the minute never passes
+    monkeypatch.setattr(nxnative.Copy, "update", lambda self, **kwargs: None)
+    monkeypatch.setattr(nxnative.Copy, "build_commit", lambda self: "fedcba987654")
+    monkeypatch.setattr(nxnative.Environment, "ready", lambda self: True)
+    monkeypatch.setattr(nxnative.Environment, "ensure", lambda self, **kwargs: None)
+    app._builder = None
+    monkeypatch.setattr(app, "_busy_changed", lambda busy: None)
+    api = main.Api(app)
+    api.library()
+    api.build("Ocarina of Time")
+
+    def progress():
+        started = time.monotonic()
+        found = api.library()["games"][0]["progress"] or {}
+        assert time.monotonic() - started < 1  # the page is never held up
+        return found.get("preparing")
+    deadline = time.monotonic() + 5
+    while progress() != "Getting art" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert progress() == "Getting art"
+
+    started = time.monotonic()
+    if end == "stop":
+        api.stop("Ocarina of Time")
+        while app._builder.busy and time.monotonic() < started + 5:
+            time.sleep(0.01)
+    else:
+        app._builder.stop_all()
+    assert time.monotonic() - started < 2
+    assert app._builder.status("Ocarina of Time")["state"] == "stopped"
+    text = app._builder.build_log("Ocarina of Time").read_text()
+    assert "── Getting art" in text and text.endswith("Stopped\n") and "No art" not in text
+    lookup.release.set()
+    app._builder.stop_all()
 
 
 def test_only_the_games_own_icon_becomes_its_game_icon(tmp_path, monkeypatch):

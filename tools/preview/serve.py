@@ -2,6 +2,8 @@
 
     python3 tools/preview/serve.py [port]    (or the PORT environment variable; 8766 by default)
 
+It needs the pinned packages from Application Files/requirements.txt, as titledb.py does.
+
 Then open http://127.0.0.1:8766/ (the `page-preview` entry in .claude/launch.json does both
 in Claude's browser pane). The page is rebuilt from Application Files/index.html and stub.js
 on every load, so a reload shows the latest edit. Query options are listed at the top of

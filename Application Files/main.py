@@ -25,7 +25,7 @@ import updater
 log = logging.getLogger("switchplayer")
 
 APP_NAME = "Switch Player"
-VERSION = "0.1.12"
+VERSION = "0.1.13"
 BUNDLE_ID = "com.digitaln.switchplayer"
 BUILD_LOG_FIRST = 512 * 1024  # how much of a long Build log the pane starts with
 BUILD_LOG_PIECE = 256 * 1024  # and reads at most at a time
@@ -38,6 +38,8 @@ SETTINGS_WINDOW_CHOICE = "window.show"
 # a child, docs/frontends.md) and whether any of them has a window on screen yet.
 PLAY_APPEARS = 15
 PLAY_WATCH = 0.5
+# How long a Build of a game with no icon to give waits for its Art, in seconds.
+ART_WAIT = 60
 if os.environ.get("SWITCHPLAYER_DATA_DIR"):
     DATA_DIR = Path(os.environ["SWITCHPLAYER_DATA_DIR"]).expanduser()
     LOG_DIR = DATA_DIR / "Logs"
@@ -275,7 +277,7 @@ class SwitchPlayerApp:
         self._build_icons = {}  # game id → (its running Build's options name --icon, the stand-in icons it was given)
         self._build_files = {}  # game id → its game files when its running Build started
         self._build_commits = {}  # game id → the nxnative commit its running Build runs with
-        self._titledb = titledb.TitleDB(self._data_dir / "titledb")
+        self._titledb = titledb.TitleDB(self._data_dir / "titledb", clock=clock)
         self._builder = builder
         self._games = {}
         self._scan_folder = None
@@ -416,6 +418,42 @@ class SwitchPlayerApp:
         if not game or not game.title_id:
             return None
         return self._game_icon(game.title_id) or self._titledb.art(game.title_id)
+
+    def _start_art_lookup(self, game):
+        """Looks up the Art of a game without any whose Build is starting, in the background.
+        Returns an event set once the lookup has ended, or None when there's nothing to look up:
+        it has its Art, its title ID isn't known, or the title list is known to lack it."""
+        if (not game or not game.title_id or self._titledb.art(game.title_id)
+                or self._titledb.lacks_art(game.title_id)):
+            return None
+        done = threading.Event()
+
+        def look_up():
+            try:
+                self._titledb.update([game.title_id], at_once=True)
+            except Exception:
+                log.exception("Couldn't look up the art of %s", game.id)
+            finally:
+                done.set()
+        threading.Thread(target=look_up, name="build-art", daemon=True).start()
+        return done
+
+    def _wait_for_art(self, job, game, lookup, step):
+        """Waits for the Art lookup of a Build with no other icon to give nxnative, up to ART_WAIT
+        seconds: until it ends, the Art is there (the Library's own lookup may bring it first) or
+        Stop. Returns whether the time ran out."""
+        def waiting():
+            return not (lookup.is_set() or job.stop_requested or self._titledb.art(game.title_id))
+
+        if not waiting():
+            return False
+        step("Getting art")
+        until = self._clock() + ART_WAIT
+        while waiting():
+            if self._clock() >= until:
+                return True
+            lookup.wait(0.1)  # short, so Stop ends it at once
+        return False
 
     def _named(self, game):
         """What a Build's `game` event said about this game ({title_id, name, icon}), or None
@@ -558,6 +596,7 @@ class SwitchPlayerApp:
 
     def _prepare(self, job):
         game = self._games.get(job.game_id)
+        art_lookup = self._start_art_lookup(game)  # alongside the Engine update
         try:
             self._build_files[job.game_id] = nxnative.game_files(game) if game else None
         except OSError:
@@ -591,6 +630,17 @@ class SwitchPlayerApp:
         options = values["build_options"].get(job.game_id, "")
         fallback = self._fallback_icon(game)
         player_icon, player_fallbacks = nxnative.icon_options(options)
+        if game and game.title_id and not fallback and not player_icon and not player_fallbacks:
+            timed_out = art_lookup is not None and self._wait_for_art(job, game, art_lookup, step)
+            if job.stop_requested:
+                return None
+            fallback = self._fallback_icon(game)
+            if not fallback:
+                why = (f"it was still downloading after {ART_WAIT} seconds" if timed_out
+                       else self._titledb.no_art_reason(game.title_id))
+                until = (". Switch Player looks in the list again after a week."
+                         if not timed_out and self._titledb.lacks_art(game.title_id) else " until its next Build.")
+                job.say(f"No art: {why}. If the game has no icon of its own, its Game app won't have one{until}")
         given = [fallback] if fallback and not player_icon and not player_fallbacks else []
         given += [copy.path / Path(value).expanduser() for value in player_fallbacks]  # as nxnative reads them, from its copy
         self._build_icons[job.game_id] = (player_icon, {path.resolve() for path in given})
