@@ -150,6 +150,11 @@ class Native:
     def open_in_console(self, path):
         subprocess.run(["/usr/bin/open", "-a", "Console", str(path)], check=True)
 
+    def open_in_terminal(self, script):
+        """Run an executable .command file in a new Terminal window. Opening the file, unlike
+        scripting Terminal, needs no Automation permission."""
+        subprocess.run(["/usr/bin/open", "-a", "Terminal", str(script)], check=True)
+
     def copy_text(self, text):
         """Put plain text on the clipboard (the page's own clipboard calls aren't reliable in the
         app's web view). On the main thread."""
@@ -292,6 +297,8 @@ class SwitchPlayerApp:
         self._play_thread = None
         self._watch_plays = watch_plays
         self._window = None
+        self._setup_items = []  # Build Setup's last check
+        self._setup_script = self._data_dir / "Build Setup.command"
         self._caffeinate = None
         self._updater = updater.Updater(launch.bundle_path(), VERSION, self._data_dir,
                                         is_busy=lambda: bool(self._builder and self._builder.busy),
@@ -483,6 +490,30 @@ class SwitchPlayerApp:
     def show_setup(self):
         if self._window:
             self._window.evaluate_js("showSetup()")
+
+    def _check_setup(self):
+        result = prerequisites.check(installing=prerequisites.installing(self._setup_script))
+        self._setup_items = result["items"]  # what Copy and Install in Terminal act on: what Build Setup shows
+        return result
+
+    def _copy_setup_command(self, item_id):
+        """Copy in Build Setup: one missing item's command. True once it's on the clipboard."""
+        command = next((item["command"] for item in self._setup_items if item["id"] == item_id), None)
+        return bool(command and self._native_dialog(self._native.copy_text, command))
+
+    def _install_in_terminal(self):
+        """Install in Terminal: every missing item's command, in order, in one Terminal window.
+        True once Terminal has it; what it installed shows at the next check."""
+        if not any(item["command"] for item in self._setup_items):
+            return False
+        if prerequisites.installing(self._setup_script):
+            return True
+        try:
+            self._native.open_in_terminal(prerequisites.write_script(self._setup_items, self._setup_script))
+        except (OSError, subprocess.CalledProcessError) as e:
+            log.warning("Couldn't open Build Setup's commands in Terminal: %s", e)
+            return False
+        return True
 
     def check_nxnative(self):
         """Check for nxnative Updates…: compare in the background, then answer with an alert."""
@@ -1145,7 +1176,13 @@ class Api:
         return self._app._import_nxplay_save(game_id)
 
     def setup(self):
-        return prerequisites.check()
+        return self._app._check_setup()
+
+    def copy_setup_command(self, item_id):
+        return self._app._copy_setup_command(item_id)
+
+    def install_in_terminal(self):
+        return self._app._install_in_terminal()
 
     def install_update(self):
         self._app._updater.install_now()
@@ -1155,14 +1192,6 @@ class Api:
 
     def open_releases_page(self):
         updater.open_releases_page()
-
-    def install_tools(self):
-        try:
-            prerequisites.install_tools()
-            return True
-        except nxnative.NxnativeError as e:
-            log.warning("Build tool installation: %s", e)
-            return False
 
     def log_error(self, message):
         log.warning("Page error: %s", str(message)[:1000])
